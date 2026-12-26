@@ -8,12 +8,15 @@ One Python file, no packages, read only.
 # a job that writes a report every night
 python3 left_behind.py 26h file "~/reports/*.md" --name report
 
-# a Hermes memory job that should add or change facts every day (Holographic memory plugin 0.22.2 or newer)
+# a Hermes memory job that should add or change facts every day (Holographic memory plugin 0.23.0 or newer)
 # on Windows the file is usually %LOCALAPPDATA%\hermes\memory_store.db
 python3 left_behind.py 26h sqlite ~/.hermes/memory_store.db "SELECT max(updated_at) FROM facts" --name memory
+
+# a Hermes job that may rightly find nothing to write: did it at least read its memory? A1B2C3 is the job's id
+python3 left_behind.py 26h sqlite ~/.hermes/state.db "SELECT max(timestamp) FROM messages WHERE session_id GLOB 'cron_A1B2C3_*' AND role = 'tool' AND tool_name = 'fact_store' AND content NOT GLOB '{?error*' AND content NOT GLOB '*user rejected MCP tool call*'" --name memory
 ```
 
-If the second one is too old, it prints:
+If a result is too old, it prints for example:
 
 ```
 memory: the newest result is 3.0 days old, allowed are 26.0 hours.
@@ -31,7 +34,7 @@ Start it from cron or the Task Scheduler, **not from the agent it watches**. `--
 
 - **The result, not the log.** A job that does nothing can still write a fresh log line on every run.
 - **Something only this job writes.** A fact added in an ordinary chat, by you or by the agent, hides a dead job. Narrow the query, for example with `WHERE category = '...'`.
-- **Something every good run writes.** If a good run may have nothing to do, let it write one row that says so, after it has really looked.
+- **Something every good run writes.** If a good run may have nothing to do, let it write one row that says so, after it has really looked. Or look at its tool results, as in the third example: a refused or failed call does not count there.
 - Times without a zone count as UTC, which is what SQLite's `CURRENT_TIMESTAMP` writes. If your job writes local time, ask for `datetime(max(x), 'utc')`. Numbers may be seconds or milliseconds.
 
 It cannot tell you whether the result is any good, only whether there is a new one. And silence can also mean that this script itself did not run, so start it once by hand with a very short age and see that the line reaches you.

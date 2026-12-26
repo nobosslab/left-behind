@@ -43,6 +43,30 @@ class LeftBehind(unittest.TestCase):
         code, said = run("26h", "sqlite", self.db("2027-01-12 08:00:00"), Q, "--name", "memory")
         self.assertEqual((code, said), (1, "memory: the newest result is 3.0 days old, allowed are 26.0 hours.\n"))
 
+    def test_the_readme_query_counts_only_runs_that_really_looked(self):
+        readme = (Path(__file__).parent / "README.md").read_text(encoding="utf-8")
+        query = next(line for line in readme.splitlines() if "state.db" in line).split('"')[1]
+        read, refused = '{"results": [], "count": 0}', '{"error": "The fact store is read-only in this context"}'
+        cases = (
+            ("read, nothing to write", [("fact_store", read)], 0),
+            ("read, the write was refused", [("fact_store", read), ("fact_store", refused)], 0),
+            ("every call failed", [("fact_store", '{"error": "_memory_session: not a parameter"}')] * 3, 1),
+            ("every call was rejected", [("fact_store", "user rejected MCP tool call")] * 4, 1),
+            ("the tool was missing", [("terminal", "done")], 1),
+            ("no tools at all", [], 1),
+        )
+        for name, results, expected in cases:
+            with self.subTest(name):
+                path = self.dir / f"{name}.db"
+                with contextlib.closing(sqlite3.connect(path)) as db:
+                    db.execute("CREATE TABLE messages (session_id TEXT, role TEXT, tool_name TEXT, content TEXT, timestamp REAL)")
+                    rows = [("cron_A1B2C3_old", "tool", "fact_store", read, NOW - 3 * 86400)]
+                    rows += [("cron_A1B2C3_new", "tool", tool, content, NOW - 3600) for tool, content in results]
+                    rows += [("a_chat", "tool", "fact_store", read, NOW - 60), ("cron_A1B2C3_new", "assistant", None, "Done.", NOW - 60)]
+                    db.executemany("INSERT INTO messages VALUES (?, ?, ?, ?, ?)", rows)
+                    db.commit()
+                self.assertEqual(run("26h", "sqlite", path, query)[0], expected)
+
     def test_every_way_to_write_a_time(self):
         for value in (NOW - 60, float(NOW - 60), (NOW - 60) * 1000, str(NOW - 60), "2027-01-15T07:59:00Z",
                       "2027-01-15 07:59:00", "2027-01-15T08:59:00+01:00", "2027-01-15T07:59:00.123456"):
