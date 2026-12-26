@@ -3,18 +3,19 @@
 
     left_behind.py 26h file   "~/reports/*.md"
     left_behind.py 26h sqlite ~/.hermes/memory_store.db "SELECT max(updated_at) FROM facts"
+    left_behind.py 26h json   daily.json "looked[1]"
 
 Run it from cron or the Task Scheduler, not from the agent it watches.
 
-Exit 0 and silence: the newest result is young enough. Empty files do not count.
-Exit 1: it is too old, or there is none.
-Exit 2: could not look (no database, bad query, time in the future) or could not send. Not the same as fine.
+Exit 0 and silence: the newest result is young enough.
+Exit 1: it is too old, or there is none. File mode skips empty files.
+Exit 2: could not look (bad JSON, no database, bad query, time over five minutes ahead) or could not send.
 
 --name NAME   what to call the job in the message
 --post URL    also send the message there as plain text, for example an ntfy.sh topic.
               Under the Windows Task Scheduler nobody sees printed output, so you need it there
 """
-import argparse, glob, os, re, sqlite3, sys, time, urllib.request
+import argparse, glob, json, math, os, re, sqlite3, sys, time, urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -42,6 +43,35 @@ def newest_file(pattern):
                 if os.path.isfile(p) and os.path.getsize(p)), default=None)
 
 
+def json_time(path, field):
+    """A top-level field, optionally with a zero-based array index."""
+    def invalid_number(_):
+        raise ValueError  # The decoder normally accepts NaN and Infinity.
+
+    key = re.fullmatch(r"([^\[\]]+)(?:\[([0-9]+)\])?", field)
+    if not key:
+        raise ValueError("use a JSON field like finished_at or looked[1]")
+    try:
+        raw = Path(path).expanduser().read_text(encoding="utf-8-sig")
+        value = json.loads(raw, parse_constant=invalid_number)[key[1]]
+        if key[2] is not None:
+            if not isinstance(value, list):
+                raise ValueError
+            value = value[int(key[2])]
+        if value is None:
+            return None
+        if isinstance(value, bool):
+            raise ValueError
+        at = moment(value)
+        if not math.isfinite(at):
+            raise ValueError
+        return at
+    except (FileNotFoundError, KeyError, IndexError):
+        return None
+    except (ValueError, TypeError, OverflowError):
+        raise ValueError("invalid JSON or time field") from None
+
+
 def newest_row(path, query):
     # Read only: a wrong path cannot create an empty database. Without a writer's -wal file the database is opened as
     # immutable, or some SQLite versions leave files beside it and others refuse.
@@ -67,7 +97,12 @@ def age(s):
 def look(args, now):
     """(exit code, message)"""
     try:
-        at = newest_file(args.where) if args.kind == "file" else newest_row(args.where, args.query)
+        if args.kind == "file":
+            at = newest_file(args.where)
+        elif args.kind == "json":
+            at = json_time(args.where, args.query)
+        else:
+            at = newest_row(args.where, args.query)
     except Exception as e:
         return 2, f"{args.name}: could not look. {type(e).__name__}: {e}"
     if at is None:
@@ -82,14 +117,14 @@ def look(args, now):
 def main(argv=None, now=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("max_age", type=seconds)
-    p.add_argument("kind", choices=["file", "sqlite"])
+    p.add_argument("kind", choices=["file", "sqlite", "json"])
     p.add_argument("where")
-    p.add_argument("query", nargs="?")
+    p.add_argument("query", nargs="?", metavar="query_or_field")
     p.add_argument("--name", default="job")
     p.add_argument("--post")
     args = p.parse_args(argv)
-    if (args.kind == "sqlite") != (args.query is not None):
-        p.error("sqlite needs a query, file takes none")
+    if (args.kind in ("sqlite", "json")) != (args.query is not None):
+        p.error("sqlite needs a query, json needs a field, file takes neither")
     if args.post is not None and not args.post.startswith(("http://", "https://")):
         p.error("--post needs an http(s) address")
     if sys.stdout and hasattr(sys.stdout, "reconfigure"):
